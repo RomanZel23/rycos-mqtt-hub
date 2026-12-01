@@ -1,6 +1,6 @@
 {
   "name": "rycos-mqtt-fiscal-hub",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "Demon pośredniczący (proxy/load balancer) dla wirtualnych hubów fiskalnych SBF-XXXXXX w protokole MQTT",
   "main": "hub.js",
   "scripts": {

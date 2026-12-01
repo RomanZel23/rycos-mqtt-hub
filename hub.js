@@ -292,6 +292,15 @@ client.on('message', async (topic, messageBuffer) => {
     }
  
     const cmdId = command.id || Math.random().toString(36).substring(2, 15);
+
+    // Lista kas huba (np. raporty dobowe/miesięczne: każda kasa ma własne, integrator wysyła je wprost do każdej kasy)
+    if (command.action === '/hub/devices') {
+      listHubRegisters(hubDisplayId)
+        .then((registers) => sendHubResponse(hubDisplayId, cmdId, 200, { hub: hubDisplayId, registers }))
+        .catch((err) => sendErrorResponse(hubDisplayId, cmdId, 500, `Błąd listy kas huba: ${err.message}`));
+      return;
+    }
+
     const timeoutMs = command.timeout || defaultTimeoutMs;
     const wantedBackend = command.backend ? String(command.backend).toLowerCase() : null;
 
@@ -395,6 +404,33 @@ client.on('message', async (topic, messageBuffer) => {
     }
   }
 });
+
+/**
+ * Wszystkie kasy huba z licencją fiskalną (także chwilowo offline) — bez cache, z informacją, czy hub by je teraz wybrał.
+ * [{ display_id, backend: 'posnet'|'aplikasa', available, last_seen_at }]
+ */
+async function listHubRegisters(hubDisplayId) {
+  const { data: devices, error } = await supabase
+    .from('devices')
+    .select('id, display_id, last_seen_at, device_info, fiscal_hubs!inner(display_id)')
+    .eq('fiscal_hubs.display_id', hubDisplayId)
+    .not('seat_id', 'is', null);
+  if (error) throw new Error(error.message);
+  if (!devices || devices.length === 0) return [];
+  const { data: seats, error: seatsErr } = await supabase.from('license_seats').select('device_id, tier').in('device_id', devices.map(d => d.id));
+  if (seatsErr) throw new Error(seatsErr.message);
+  companyDevicesCache.delete(hubDisplayId); // świeży stan dostępności
+  const available = new Set((await getHubAndFiscalDevicesDeduplicated(hubDisplayId)).map(d => d.display_id));
+  return devices
+    .filter(d => ['RYCOS_F', 'RYCOS_PF'].includes(String(seats?.find(s => s.device_id === d.id)?.tier || '').toUpperCase()))
+    .map(d => ({ display_id: d.display_id, backend: backendOf(d), available: available.has(d.display_id), last_seen_at: d.last_seen_at }));
+}
+
+function sendHubResponse(hubDisplayId, cmdId, statusCode, result) {
+  client.publish(`rycos/${hubDisplayId}/response`, JSON.stringify({ id: cmdId, status: statusCode, result, ts: Date.now() }), { qos: 1 }, (err) => {
+    if (err) console.error(`[Error] Błąd wysyłania odpowiedzi huba ${hubDisplayId}:`, err.message);
+  });
+}
 
 // Helper do wysyłania ujednoliconych błędów do klienta
 function sendErrorResponse(hubDisplayId, cmdId, statusCode, errorMessage) {
